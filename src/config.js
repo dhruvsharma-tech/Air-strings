@@ -50,6 +50,8 @@ export const config = {
   collision: {
     minimumSpeed: 150,
     cooldownMs: 150,
+    hitRadiusPx: 10,
+    minimumNormalMotionPx: 4,
   },
 
   vibration: {

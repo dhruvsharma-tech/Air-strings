@@ -252,6 +252,7 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
     else if (creation.phase === 'ONE_PINCH') updateHint('Pinch with your other hand');
     else if (creation.phase === 'ONE_RELEASED') updateHint('Release the other hand to place the string');
     else if (creation.phase === 'DRAWING') updateHint('Stretch the string, then release');
+    else if (handViews.some(hand => hand.pinch.active || hand.fist)) updateHint('Open your hand and sweep a fingertip across a string');
     else updateHint('Pinch with both hands to create a string');
   }
 

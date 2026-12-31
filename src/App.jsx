@@ -8,7 +8,7 @@ import { createLandmarkSmoother } from './tracking/oneEuroFilter.js';
 import { resizeCanvas } from './tracking/renderer.js';
 import { startFrameLoop } from './tracking/frameLoop.js';
 import { createInteractionRuntime } from './interactionRuntime.js';
-import { playString, startSoundEngine } from './audio/soundEngine.js';
+import { playString, soundState, startSoundEngine } from './audio/soundEngine.js';
 
 function readHelpDismissed() {
   try {
@@ -25,8 +25,18 @@ export default function App() {
   const [trackingStatus, setTrackingStatus] = useState('idle');
   const [trackingError, setTrackingError] = useState(null);
   const [trackingRetry, setTrackingRetry] = useState(0);
+  const [audioStarting, setAudioStarting] = useState(false);
+  const [audioError, setAudioError] = useState(null);
   const [debugVisible, setDebugVisible] = useState(false);
-  const [debugStats, setDebugStats] = useState({ fps: 0, handIds: [], averageDetectionMs: 0, averageRenderMs: 0 });
+  const [debugStats, setDebugStats] = useState({
+    fps: 0,
+    handIds: [],
+    averageDetectionMs: 0,
+    averageRenderMs: 0,
+    strikes: 0,
+    lastNote: 'none',
+    audioState: 'suspended',
+  });
   const [stringCount, setStringCount] = useState(0);
   const [hint, setHint] = useState('Show your hands');
   const [helpOpen, setHelpOpen] = useState(() => !readHelpDismissed());
@@ -40,6 +50,8 @@ export default function App() {
   const loopStopRef = useRef(null);
   const runtimeRef = useRef(null);
   const handsRef = useRef([]);
+  const strikeCountRef = useRef(0);
+  const lastNoteRef = useRef('none');
 
   const stopCamera = () => {
     loopStopRef.current?.();
@@ -69,6 +81,7 @@ export default function App() {
 
     try {
       await soundReady;
+      setDebugStats(previous => ({ ...previous, audioState: soundState() }));
       if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
         throw new Error('Camera access requires HTTPS or localhost');
       }
@@ -142,7 +155,17 @@ export default function App() {
     const runtime = createInteractionRuntime({
       onHint: setHint,
       onStringCount: setStringCount,
-      onPlay: playString,
+      onPlay: note => {
+        if (!playString(note)) return;
+        strikeCountRef.current += 1;
+        lastNoteRef.current = note;
+        setDebugStats(previous => ({
+          ...previous,
+          strikes: strikeCountRef.current,
+          lastNote: lastNoteRef.current,
+          audioState: soundState(),
+        }));
+      },
     });
     runtimeRef.current = runtime;
 
@@ -211,6 +234,9 @@ export default function App() {
               handIds: handsRef.current.map(hand => hand.id),
               averageDetectionMs: metrics.averageDetectionMs,
               averageRenderMs: metrics.averageRenderMs,
+              strikes: strikeCountRef.current,
+              lastNote: lastNoteRef.current,
+              audioState: soundState(),
             });
           },
           onResume: () => {
@@ -275,6 +301,21 @@ export default function App() {
     setClearConfirmOpen(false);
   };
 
+  const enableAudio = async () => {
+    setAudioStarting(true);
+    setAudioError(null);
+    try {
+      await startSoundEngine();
+      const state = soundState();
+      setDebugStats(previous => ({ ...previous, audioState: state }));
+      if (state !== 'running') setAudioError('Audio is still paused. Check the browser tab or device volume, then try again.');
+    } catch {
+      setAudioError('Audio could not start. Check the browser audio permission and try again.');
+    } finally {
+      setAudioStarting(false);
+    }
+  };
+
   if (error) return <CameraError error={error} onRetry={startCamera} />;
 
   return (
@@ -326,12 +367,18 @@ export default function App() {
           <header className="control-bar">
             <div className="live-mark"><span /> AirStrings</div>
             <div className="control-actions">
+              {debugStats.audioState !== 'running' && (
+                <button className="secondary-button" onClick={enableAudio} disabled={audioStarting}>
+                  {audioStarting ? 'Enabling sound…' : 'Enable sound'}
+                </button>
+              )}
               <button className="secondary-button" onClick={() => setClearConfirmOpen(true)}>
                 Clear all <span className="count-badge">{stringCount}</span>
               </button>
               <button className="secondary-button" onClick={() => setHelpOpen(true)}>Help</button>
             </div>
           </header>
+          {audioError && <div className="status-panel" role="alert">{audioError}</div>}
           <div className="hint-panel" aria-live="polite">{hint}</div>
           {trackingStatus === 'ready' && debugVisible && (
             <aside className="debug-panel" aria-label="Tracking debug information">
@@ -339,6 +386,9 @@ export default function App() {
               <div>Hands <strong>{debugStats.handIds.join(', ') || 'none'}</strong></div>
               <div>Detection <strong>{debugStats.averageDetectionMs.toFixed(1)} ms</strong></div>
               <div>Render <strong>{debugStats.averageRenderMs.toFixed(1)} ms</strong></div>
+              <div>Strikes <strong>{debugStats.strikes}</strong></div>
+              <div>Last note <strong>{debugStats.lastNote}</strong></div>
+              <div>Audio <strong>{debugStats.audioState}</strong></div>
             </aside>
           )}
         </>

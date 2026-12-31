@@ -42,8 +42,16 @@ export function playString(note) {
   if (!engine) return false;
   const voice = engine.voices[engine.nextVoice];
   engine.nextVoice = (engine.nextVoice + 1) % engine.voices.length;
-  voice.triggerAttack(note);
+  if (Tone.getContext().state === 'running') {
+    voice.triggerAttack(note);
+  } else {
+    Tone.start().then(() => voice.triggerAttack(note)).catch(() => {});
+  }
   return true;
+}
+
+export function soundState() {
+  return Tone.getContext().state;
 }
 
 export function disposeSoundEngine() {

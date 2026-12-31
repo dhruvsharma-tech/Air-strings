@@ -6,6 +6,34 @@ function cross(a, b) {
   return a.x * b.y - a.y * b.x;
 }
 
+function pointToSegmentDistance(point, a, b) {
+  const segment = { x: b.x - a.x, y: b.y - a.y };
+  const lengthSquared = segment.x * segment.x + segment.y * segment.y;
+  const ratio = lengthSquared === 0
+    ? 0
+    : Math.max(0, Math.min(1, ((point.x - a.x) * segment.x + (point.y - a.y) * segment.y) / lengthSquared));
+  return Math.hypot(point.x - (a.x + segment.x * ratio), point.y - (a.y + segment.y * ratio));
+}
+
+function nearCrossing(a, b, c, d, options) {
+  const direction = { x: d.x - c.x, y: d.y - c.y };
+  const stringLength = Math.hypot(direction.x, direction.y);
+  if (stringLength <= EPSILON) return null;
+  const signedDistance = point => cross(direction, { x: point.x - c.x, y: point.y - c.y }) / stringLength;
+  const normalMotion = Math.abs(signedDistance(b) - signedDistance(a));
+  if (normalMotion < options.minimumNormalMotionPx) return null;
+
+  const distance = Math.min(
+    pointToSegmentDistance(a, c, d),
+    pointToSegmentDistance(b, c, d),
+    pointToSegmentDistance(c, a, b),
+    pointToSegmentDistance(d, a, b),
+  );
+  if (distance > options.hitRadiusPx) return null;
+
+  return { x: (a.x + b.x + c.x + d.x) / 4, y: (a.y + b.y + c.y + d.y) / 4 };
+}
+
 export function segmentIntersection(a, b, c, d) {
   const r = { x: b.x - a.x, y: b.y - a.y };
   const s = { x: d.x - c.x, y: d.y - c.y };
@@ -58,7 +86,8 @@ export function findStringCrossings(previous, current, handId, fingerIndex, stri
   const hits = [];
   for (const string of strings) {
     const pixels = stringPixels(string, stageWidth, stageHeight);
-    const intersection = segmentIntersection(previous.point, current.point, pixels.a, pixels.b);
+    const intersection = segmentIntersection(previous.point, current.point, pixels.a, pixels.b)
+      || nearCrossing(previous.point, current.point, pixels.a, pixels.b, options);
     if (!intersection) continue;
     const key = cooldownKey(handId, fingerIndex, string.id);
     if (!cooldownAllows(cooldowns, key, timeMs, options.cooldownMs)) continue;
