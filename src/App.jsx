@@ -405,7 +405,7 @@ export default function App() {
               <li><strong>Move:</strong> pinch near the middle of a string and move your hand.</li>
               <li><strong>Resize:</strong> pinch an endpoint and move it.</li>
               <li><strong>Play:</strong> move an open fingertip across a string.</li>
-              <li><strong>Delete:</strong> hold a fist over a string, or drag the whole string to Trash.</li>
+              <li><strong>Delete:</strong> hold rock horns over a string, or drag the whole string to Trash.</li>
             </ul>
             <button className="primary-button" onClick={dismissHelp}>Got it</button>
           </section>

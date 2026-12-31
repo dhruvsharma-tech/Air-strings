@@ -43,8 +43,8 @@ export const config = {
     endpointRadius: 4,
     trashWidthRatio: 0.22,
     trashHeightRatio: 0.11,
-    fistDeleteHoldMs: 700,
-    fistDeleteRadiusRatio: 0.07,
+    rockHornsDeleteHoldMs: 900,
+    rockHornsDeleteRadiusRatio: 0.07,
   },
 
   collision: {

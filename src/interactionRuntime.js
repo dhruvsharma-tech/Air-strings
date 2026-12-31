@@ -3,8 +3,8 @@ import { updatePinch, createPinchState } from './gestures/pinch.js';
 import { handSize, isFist } from './gestures/fist.js';
 import { reduceCreation, createCreationState } from './gestures/creationMachine.js';
 import { beginPinchSession, restoreEditedString, updateEditedString } from './gestures/editMachine.js';
-import { updateFistDelete } from './gestures/fistDelete.js';
-import { addString, removeString, replaceString, stringFromPixels } from './strings/store.js';
+import { isRockHorns, updateRockHornsDelete } from './gestures/rockHornsDelete.js';
+import { addString, removeString, replaceString, stringFromPixels, stringPixels } from './strings/store.js';
 import { findStringCrossings, removeStringCooldowns } from './strings/collision.js';
 import { pointInsideTrash, trashBounds } from './strings/trash.js';
 import { currentVibration, recordVibration } from './strings/vibration.js';
@@ -22,8 +22,8 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
   let previousTips = new Map();
   let cooldowns = new Map();
   let vibrations = new Map();
-  let fistDeleteStates = {};
-  let fistProgress = [];
+  let rockHornsDeleteStates = {};
+  let rockHornsProgress = [];
   let deletedVisuals = [];
   let nextStringId = 1;
   let lastTimeMs = 0;
@@ -52,8 +52,8 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
     for (const [handId, session] of sessions) {
       if (session.stringId === id) sessions.delete(handId);
     }
-    fistDeleteStates = Object.fromEntries(
-      Object.entries(fistDeleteStates).filter(([, state]) => state.locked || state.targetStringId !== id),
+    rockHornsDeleteStates = Object.fromEntries(
+      Object.entries(rockHornsDeleteStates).filter(([, state]) => state.locked || state.targetStringId !== id),
     );
     notifyCount();
     return true;
@@ -94,6 +94,7 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
 
     const handViews = detectedHands.map(hand => {
       const fist = isFist(hand.landmarks);
+      const rockHorns = isRockHorns(hand.landmarks);
       const size = handSize(hand.landmarks);
       const thumb = hand.landmarks[4];
       const index = hand.landmarks[8];
@@ -104,7 +105,7 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
         config.gestures,
       );
       gestureStates.set(hand.id, pinch.state);
-      return { ...hand, fist, pinch };
+      return { ...hand, fist, rockHorns, pinch };
     });
     currentHands = handViews;
 
@@ -185,17 +186,17 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
     }
     for (const handId of createAfterRelease) sessions.delete(handId);
 
-    const fistResult = updateFistDelete(
-      fistDeleteStates,
-      handViews.map(hand => ({ id: hand.id, fist: hand.fist, landmarks: hand.landmarks })),
+    const rockHornsResult = updateRockHornsDelete(
+      rockHornsDeleteStates,
+      handViews.map(hand => ({ id: hand.id, rockHorns: hand.rockHorns, landmarks: hand.landmarks })),
       strings,
       timeMs,
       width,
       height,
     );
-    fistDeleteStates = fistResult.state;
-    fistProgress = fistResult.progress;
-    for (const event of fistResult.events) deleteString(event.stringId);
+    rockHornsDeleteStates = rockHornsResult.state;
+    rockHornsProgress = rockHornsResult.progress;
+    for (const event of rockHornsResult.events) deleteString(event.stringId);
 
     const endedIds = new Set(handViews.filter(hand => hand.pinch.ended).map(hand => hand.id));
     const creationIds = new Set([
@@ -208,6 +209,7 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
     const playableStrings = strings.filter(string => !editedStringIds.has(string.id));
     for (const hand of handViews) {
       const blocked = hand.fist
+        || hand.rockHorns
         || hand.pinch.active
         || hand.pinch.started
         || hand.pinch.state.startFrames > 0
@@ -247,11 +249,12 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
     }
 
     if (handViews.length === 0) updateHint('Show your hands');
-    else if (fistProgress.length) updateHint('Hold your fist over a string to delete it');
+    else if (rockHornsProgress.length) updateHint('Hold rock horns over a string to delete it');
     else if ([...sessions.values()].some(session => session.mode === 'EDIT')) updateHint('Move, rotate, or resize the string');
     else if (creation.phase === 'ONE_PINCH') updateHint('Pinch with your other hand');
     else if (creation.phase === 'ONE_RELEASED') updateHint('Release the other hand to place the string');
     else if (creation.phase === 'DRAWING') updateHint('Stretch the string, then release');
+    else if (handViews.some(hand => hand.rockHorns)) updateHint('Move rock horns over a string to delete it');
     else if (handViews.some(hand => hand.pinch.active || hand.fist)) updateHint('Open your hand and sweep a fingertip across a string');
     else updateHint('Pinch with both hands to create a string');
   }
@@ -267,7 +270,30 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
       const elapsed = timeMs - visual.startedAt;
       if (elapsed >= config.animation.deleteMs) return false;
       const opacity = 1 - Math.max(0, elapsed / config.animation.deleteMs);
-      drawString(context, visual.string, width, height, timeMs, null, { opacity });
+      drawString(context, visual.string, width, height, timeMs, null, { opacity: opacity * 0.45 });
+      const pixels = stringPixels(visual.string, width, height);
+      context.save();
+      context.globalAlpha = opacity;
+      context.strokeStyle = visual.string.color;
+      context.lineCap = 'round';
+      for (let index = 0; index < 8; index += 1) {
+        const ratio = (index + 0.5) / 8;
+        const angle = index * (Math.PI * 2 / 8) + elapsed * 0.003;
+        const origin = {
+          x: pixels.a.x + (pixels.b.x - pixels.a.x) * ratio,
+          y: pixels.a.y + (pixels.b.y - pixels.a.y) * ratio,
+        };
+        const distance = elapsed * 0.11;
+        const x = origin.x + Math.cos(angle) * distance;
+        const y = origin.y + Math.sin(angle) * distance;
+        const tail = 4 + opacity * 5;
+        context.lineWidth = 1.5 + opacity * 1.5;
+        context.beginPath();
+        context.moveTo(x, y);
+        context.lineTo(x + Math.cos(angle) * tail, y + Math.sin(angle) * tail);
+        context.stroke();
+      }
+      context.restore();
       return true;
     });
 
@@ -311,13 +337,26 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
       context.restore();
     }
 
-    for (const item of fistProgress) {
+    for (const item of rockHornsProgress) {
       context.save();
-      context.strokeStyle = '#fb7185';
-      context.lineWidth = 4;
+      context.shadowColor = '#c084fc';
+      context.shadowBlur = 14;
+      context.strokeStyle = '#c084fc';
+      context.lineWidth = 7;
       context.beginPath();
       context.arc(item.center.x, item.center.y, 26, -Math.PI / 2, -Math.PI / 2 + item.amount * Math.PI * 2);
       context.stroke();
+      context.shadowBlur = 0;
+      context.strokeStyle = '#f5d0fe';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(item.center.x, item.center.y, 26, -Math.PI / 2, -Math.PI / 2 + item.amount * Math.PI * 2);
+      context.stroke();
+      context.fillStyle = '#f5d0fe';
+      context.font = '600 10px system-ui, sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'top';
+      context.fillText('ROCK', item.center.x, item.center.y + 32);
       context.restore();
     }
 
@@ -334,8 +373,8 @@ export function createInteractionRuntime({ onHint = () => {}, onStringCount = ()
     gestureStates.clear();
     sessions.clear();
     previousTips.clear();
-    fistDeleteStates = {};
-    fistProgress = [];
+    rockHornsDeleteStates = {};
+    rockHornsProgress = [];
     currentHands = [];
     creation = createCreationState();
     updateHint('Show your hands');

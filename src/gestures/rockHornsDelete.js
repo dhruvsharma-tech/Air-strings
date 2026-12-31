@@ -1,7 +1,28 @@
 import { config } from '../config.js';
-import { palmCenter } from './fist.js';
+import { handSize, palmCenter, pointDistance } from './fist.js';
 import { pointToSegmentDistance } from '../strings/hitTest.js';
 import { stringPixels } from '../strings/store.js';
+
+function fingerIsExtended(landmarks, tipIndex, pipIndex, margin) {
+  const wrist = landmarks[0];
+  return pointDistance(landmarks[tipIndex], wrist) - pointDistance(landmarks[pipIndex], wrist) > margin;
+}
+
+function fingerIsCurled(landmarks, tipIndex, pipIndex, margin) {
+  const wrist = landmarks[0];
+  return pointDistance(landmarks[tipIndex], wrist) - pointDistance(landmarks[pipIndex], wrist) < -margin;
+}
+
+export function isRockHorns(landmarks) {
+  if (!landmarks || landmarks.length < 21) return false;
+  const margin = handSize(landmarks) * 0.04;
+  if (margin <= 0) return false;
+
+  return fingerIsExtended(landmarks, 8, 6, margin)
+    && fingerIsCurled(landmarks, 12, 10, margin)
+    && fingerIsCurled(landmarks, 16, 14, margin)
+    && fingerIsExtended(landmarks, 20, 18, margin);
+}
 
 function nearestString(point, strings, stageWidth, stageHeight, radius) {
   let nearest = null;
@@ -17,14 +38,14 @@ function nearestString(point, strings, stageWidth, stageHeight, radius) {
   return nearest;
 }
 
-export function updateFistDelete(stateByHand, hands, strings, timeMs, stageWidth, stageHeight) {
+export function updateRockHornsDelete(stateByHand, hands, strings, timeMs, stageWidth, stageHeight) {
   const nextState = {};
   const events = [];
   const progress = [];
-  const radius = stageWidth * config.strings.fistDeleteRadiusRatio;
+  const radius = stageWidth * config.strings.rockHornsDeleteRadiusRatio;
 
   for (const hand of hands) {
-    if (!hand.fist) continue;
+    if (!hand.rockHorns) continue;
     const previous = stateByHand[hand.id];
     if (previous?.locked) {
       nextState[hand.id] = previous;
@@ -37,9 +58,9 @@ export function updateFistDelete(stateByHand, hands, strings, timeMs, stageWidth
 
     const startedAt = previous?.targetStringId === target.id ? previous.startedAt : timeMs;
     const elapsed = timeMs - startedAt;
-    const amount = Math.max(0, Math.min(1, elapsed / config.strings.fistDeleteHoldMs));
+    const amount = Math.max(0, Math.min(1, elapsed / config.strings.rockHornsDeleteHoldMs));
     progress.push({ handId: hand.id, targetStringId: target.id, center, amount });
-    if (elapsed >= config.strings.fistDeleteHoldMs) {
+    if (elapsed >= config.strings.rockHornsDeleteHoldMs) {
       nextState[hand.id] = { targetStringId: target.id, startedAt, locked: true };
       events.push({ type: 'delete', handId: hand.id, stringId: target.id });
     } else {
