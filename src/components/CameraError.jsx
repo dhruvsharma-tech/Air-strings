@@ -11,6 +11,9 @@ export default function CameraError({ error, onRetry }) {
     if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || /not found/i.test(message)) {
       return 'No camera found. Please connect a webcam and try again.';
     }
+    if (name === 'CameraDisconnectedError') {
+      return 'The camera disconnected. Reconnect it and try again.';
+    }
     if (name === 'NotReadableError' || name === 'TrackStartError' || /in use|could not start video source/i.test(message)) {
       return 'Camera is in use by another application. Please close other apps using the camera.';
     }

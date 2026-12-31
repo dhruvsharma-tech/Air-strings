@@ -8,6 +8,9 @@ const projectRoot = join(__dirname, '..');
 
 const sourceDir = join(projectRoot, 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
 const targetDir = join(projectRoot, 'public', 'wasm');
+const modelSource = join(projectRoot, 'hand_landmarker.task');
+const modelDir = join(projectRoot, 'public', 'models');
+const modelTarget = join(modelDir, 'hand_landmarker.task');
 
 function copyDirectory(source, target) {
   mkdirSync(target, { recursive: true });
@@ -24,6 +27,8 @@ function copyDirectory(source, target) {
   }
 }
 
-console.log('Copying MediaPipe WASM files...');
+console.log('Copying MediaPipe WASM files and hand model...');
 copyDirectory(sourceDir, targetDir);
-console.log('MediaPipe WASM files copied successfully.');
+mkdirSync(modelDir, { recursive: true });
+copyFileSync(modelSource, modelTarget);
+console.log('MediaPipe runtime files and hand model copied successfully.');

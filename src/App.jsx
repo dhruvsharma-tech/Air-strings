@@ -1,25 +1,74 @@
-import { useState, useRef, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { config } from './config.js';
 import CameraError from './components/CameraError.jsx';
+import { videoToStage } from './tracking/coordinates.js';
+import { createHandLandmarker } from './tracking/handLandmarker.js';
+import { createHandIdState, updateHandIds } from './tracking/handIds.js';
+import { createLandmarkSmoother } from './tracking/oneEuroFilter.js';
+import { resizeCanvas } from './tracking/renderer.js';
+import { startFrameLoop } from './tracking/frameLoop.js';
+import { createInteractionRuntime } from './interactionRuntime.js';
+import { playString, startSoundEngine } from './audio/soundEngine.js';
+
+function readHelpDismissed() {
+  try {
+    return window.localStorage.getItem('airstrings-help-dismissed') === 'yes';
+  } catch {
+    return false;
+  }
+}
 
 export default function App() {
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [trackingStatus, setTrackingStatus] = useState('idle');
+  const [trackingError, setTrackingError] = useState(null);
+  const [trackingRetry, setTrackingRetry] = useState(0);
+  const [debugVisible, setDebugVisible] = useState(false);
+  const [debugStats, setDebugStats] = useState({ fps: 0, handIds: [], averageDetectionMs: 0, averageRenderMs: 0 });
+  const [stringCount, setStringCount] = useState(0);
+  const [hint, setHint] = useState('Show your hands');
+  const [helpOpen, setHelpOpen] = useState(() => !readHelpDismissed());
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
-  const animationFrameRef = useRef(null);
+  const endedHandlerRef = useRef(null);
+  const landmarkerRef = useRef(null);
+  const loopStopRef = useRef(null);
+  const runtimeRef = useRef(null);
+  const handsRef = useRef([]);
+
+  const stopCamera = () => {
+    loopStopRef.current?.();
+    loopStopRef.current = null;
+    if (landmarkerRef.current) {
+      landmarkerRef.current.close();
+      landmarkerRef.current = null;
+    }
+    const stream = streamRef.current;
+    if (stream) {
+      if (endedHandlerRef.current) {
+        for (const track of stream.getTracks()) track.removeEventListener('ended', endedHandlerRef.current);
+      }
+      stream.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+    endedHandlerRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+  };
 
   const startCamera = async () => {
+    const soundReady = startSoundEngine();
     setLoading(true);
     setError(null);
+    setTrackingError(null);
+    let acquiredStream = null;
 
     try {
-      console.log('Starting camera...');
-
-      // Check for secure context
+      await soundReady;
       if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
         throw new Error('Camera access requires HTTPS or localhost');
       }
@@ -31,161 +80,301 @@ export default function App() {
         },
         audio: false,
       });
+      acquiredStream = stream;
 
-      console.log('Camera stream obtained:', stream);
+      const video = videoRef.current;
+      if (!video) throw new Error('The camera preview is not ready. Please retry.');
       streamRef.current = stream;
+      video.srcObject = stream;
+      await video.play();
 
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        console.log('Video srcObject set');
-        await videoRef.current.play();
-        console.log('Video playing');
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        const handleEnded = () => {
+          if (streamRef.current !== stream) return;
+          stopCamera();
+          setStarted(false);
+          const disconnected = new Error('The camera disconnected. Reconnect it and retry.');
+          disconnected.name = 'CameraDisconnectedError';
+          setError(disconnected);
+        };
+        endedHandlerRef.current = handleEnded;
+        track.addEventListener('ended', handleEnded);
       }
 
       setStarted(true);
-      setLoading(false);
-      console.log('Camera started successfully');
-    } catch (err) {
-      console.error('Camera error:', err);
-      stopCamera();
-      setError(err);
-      setLoading(false);
-    }
-  };
-
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
+    } catch (cameraError) {
+      acquiredStream?.getTracks().forEach(track => track.stop());
+      streamRef.current?.getTracks().forEach(track => track.stop());
       streamRef.current = null;
+      setError(cameraError);
+    } finally {
+      setLoading(false);
     }
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
-      animationFrameRef.current = null;
-    }
-  };
-
-  const setupCanvas = () => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas) return;
-
-    // Set canvas size to match container
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-
-    const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
-  };
-
-  const animate = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext('2d');
-    const rect = canvas.getBoundingClientRect();
-
-    // Clear canvas
-    ctx.clearRect(0, 0, rect.width, rect.height);
-
-    // Animation loop continues
-    animationFrameRef.current = requestAnimationFrame(animate);
   };
 
   useEffect(() => {
-    if (!started) return;
+    if (!started) return undefined;
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
 
-    setupCanvas();
-
-    // Handle window resize
-    const handleResize = () => setupCanvas();
+    resizeCanvas(canvas);
+    const handleResize = () => resizeCanvas(canvas);
     window.addEventListener('resize', handleResize);
-
-    // Start animation loop
-    animate();
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      runtimeRef.current?.resetTracking();
+      runtimeRef.current = null;
+      handsRef.current = [];
       stopCamera();
     };
   }, [started]);
 
-  if (error) {
-    return <CameraError error={error} onRetry={startCamera} />;
-  }
+  useEffect(() => {
+    if (!started) return undefined;
+
+    let cancelled = false;
+    let localLandmarker = null;
+    let stopLoop = null;
+    const idState = createHandIdState();
+    const smoother = createLandmarkSmoother(config.tracking.oneEuro);
+    const runtime = createInteractionRuntime({
+      onHint: setHint,
+      onStringCount: setStringCount,
+      onPlay: playString,
+    });
+    runtimeRef.current = runtime;
+
+    setTrackingStatus('loading');
+    setTrackingError(null);
+
+    createHandLandmarker()
+      .then(landmarker => {
+        if (cancelled) {
+          landmarker.close();
+          return;
+        }
+
+        localLandmarker = landmarker;
+        landmarkerRef.current = landmarker;
+        setTrackingStatus('ready');
+
+        const video = videoRef.current;
+        const canvas = canvasRef.current;
+        if (!video || !canvas) throw new Error('The camera preview is not available.');
+
+        stopLoop = startFrameLoop({
+          video,
+          landmarker,
+          onResults: (normalizedHands, timestampMs) => {
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0 || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+
+            const coverScale = Math.max(rect.width / video.videoWidth, rect.height / video.videoHeight);
+            const stageHands = normalizedHands.map(landmarks => landmarks.map(landmark => {
+              const point = videoToStage(
+                landmark.x,
+                landmark.y,
+                video.videoWidth,
+                video.videoHeight,
+                rect.width,
+                rect.height,
+              );
+              return {
+                x: point.x * rect.width,
+                y: point.y * rect.height,
+                z: (landmark.z ?? 0) * video.videoWidth * coverScale,
+              };
+            }));
+
+            const matched = updateHandIds(idState, stageHands, timestampMs);
+            Object.assign(idState, matched.state);
+            const current = matched.hands.map(hand => ({
+              id: hand.id,
+              landmarks: smoother.update(hand.id, hand.landmarks, timestampMs / 1000),
+            }));
+            const currentIds = new Set(current.map(hand => hand.id));
+            for (const previousId of handsRef.current.map(hand => hand.id)) {
+              if (!currentIds.has(previousId)) smoother.resetHand(previousId);
+            }
+            handsRef.current = current;
+            runtime.processHands(current, timestampMs, rect.width, rect.height);
+          },
+          onFrame: now => {
+            const rect = canvas.getBoundingClientRect();
+            runtime.draw(canvas.getContext('2d'), rect.width, rect.height, now);
+          },
+          onFps: metrics => {
+            setDebugStats({
+              fps: Math.round(metrics.fps),
+              handIds: handsRef.current.map(hand => hand.id),
+              averageDetectionMs: metrics.averageDetectionMs,
+              averageRenderMs: metrics.averageRenderMs,
+            });
+          },
+          onResume: () => {
+            smoother.reset();
+            Object.assign(idState, createHandIdState());
+            handsRef.current = [];
+            runtime.resetTracking();
+          },
+          onError: frameError => {
+            setTrackingError(frameError);
+            setTrackingStatus('error');
+          },
+        });
+        loopStopRef.current = stopLoop;
+      })
+      .catch(initError => {
+        if (!cancelled) {
+          setTrackingError(initError);
+          setTrackingStatus('error');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      stopLoop?.();
+      if (loopStopRef.current === stopLoop) loopStopRef.current = null;
+      if (localLandmarker && landmarkerRef.current === localLandmarker) {
+        landmarkerRef.current = null;
+        localLandmarker.close();
+      }
+      smoother.reset();
+      runtime.resetTracking();
+      if (runtimeRef.current === runtime) runtimeRef.current = null;
+      handsRef.current = [];
+    };
+  }, [started, trackingRetry]);
+
+  useEffect(() => {
+    const handleKeyDown = event => {
+      const target = event.target;
+      const typing = target instanceof HTMLElement
+        && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      if (!typing && event.key.toLowerCase() === 'd' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        setDebugVisible(visible => !visible);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const dismissHelp = () => {
+    setHelpOpen(false);
+    try {
+      window.localStorage.setItem('airstrings-help-dismissed', 'yes');
+    } catch {
+      // The help overlay still dismisses when storage is unavailable.
+    }
+  };
+
+  const clearAll = () => {
+    runtimeRef.current?.clearAll();
+    setClearConfirmOpen(false);
+  };
+
+  if (error) return <CameraError error={error} onRetry={startCamera} />;
 
   return (
-    <div style={{ position: 'fixed', inset: 0, backgroundColor: 'black' }}>
-      {/* Video feed */}
+    <main className="app-stage">
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          width: '100%',
-          height: '100%',
-          objectFit: 'cover',
-          transform: 'scaleX(-1)',
-          opacity: config.canvas.dimOpacity,
-          visibility: started ? 'visible' : 'hidden',
-        }}
+        className="camera-video"
+        style={{ opacity: config.canvas.dimOpacity, visibility: started ? 'visible' : 'hidden' }}
       />
-
-      {/* Canvas for drawing */}
       <canvas
         ref={canvasRef}
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          width: '100%',
-          height: '100%',
-          visibility: started ? 'visible' : 'hidden',
-        }}
+        className="stage-canvas"
+        style={{ visibility: started ? 'visible' : 'hidden' }}
       />
 
       {!started && (
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          zIndex: 1,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: 'linear-gradient(to bottom right, #581c87, #1e3a8a, #312e81)',
-        }}>
-          <div style={{ textAlign: 'center', padding: '24px' }}>
-            <h1 style={{ fontSize: '48px', fontWeight: 'bold', color: 'white', marginBottom: '16px' }}>
-              AirStrings
-            </h1>
-            <p style={{ fontSize: '20px', color: '#d1d5db', marginBottom: '32px' }}>
-              Create music in the air with your hands
-            </p>
-            <button
-              onClick={startCamera}
-              disabled={loading}
-              style={{
-                padding: '16px 32px',
-                backgroundColor: loading ? '#93c5fd' : '#2563eb',
-                color: 'white',
-                fontSize: '18px',
-                fontWeight: '600',
-                borderRadius: '8px',
-                border: 'none',
-                cursor: loading ? 'not-allowed' : 'pointer',
-              }}
-            >
-              {loading ? 'Starting...' : 'Start'}
+        <section className="start-screen">
+          <div className="start-card">
+            <div className="brand-mark" aria-hidden="true">A</div>
+            <h1>AirStrings</h1>
+            <p>Create music in the air with your hands</p>
+            <button className="primary-button" onClick={startCamera} disabled={loading}>
+              {loading ? 'Starting camera…' : 'Start playing'}
             </button>
+            <small>Camera and audio access are needed to play.</small>
           </div>
+        </section>
+      )}
+
+      {started && trackingStatus === 'loading' && (
+        <div className="status-panel" role="status">Loading hand tracking…</div>
+      )}
+
+      {started && trackingStatus === 'error' && (
+        <div className="status-panel tracking-error" role="alert">
+          <strong>Hand tracking could not start.</strong>
+          <p>{trackingError?.message || 'Check that the local model and WASM files are available.'}</p>
+          <button className="secondary-button" onClick={() => setTrackingRetry(retry => retry + 1)}>
+            Retry hand tracking
+          </button>
         </div>
       )}
-    </div>
+
+      {started && (
+        <>
+          <header className="control-bar">
+            <div className="live-mark"><span /> AirStrings</div>
+            <div className="control-actions">
+              <button className="secondary-button" onClick={() => setClearConfirmOpen(true)}>
+                Clear all <span className="count-badge">{stringCount}</span>
+              </button>
+              <button className="secondary-button" onClick={() => setHelpOpen(true)}>Help</button>
+            </div>
+          </header>
+          <div className="hint-panel" aria-live="polite">{hint}</div>
+          {trackingStatus === 'ready' && debugVisible && (
+            <aside className="debug-panel" aria-label="Tracking debug information">
+              <div>FPS <strong>{debugStats.fps}</strong></div>
+              <div>Hands <strong>{debugStats.handIds.join(', ') || 'none'}</strong></div>
+              <div>Detection <strong>{debugStats.averageDetectionMs.toFixed(1)} ms</strong></div>
+              <div>Render <strong>{debugStats.averageRenderMs.toFixed(1)} ms</strong></div>
+            </aside>
+          )}
+        </>
+      )}
+
+      {helpOpen && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="help-dialog" role="dialog" aria-modal="true" aria-labelledby="help-title">
+            <button className="dialog-close" onClick={dismissHelp} aria-label="Close help">×</button>
+            <p className="eyebrow">QUICK GUIDE</p>
+            <h2 id="help-title">Play the strings in the air</h2>
+            <ul>
+              <li><strong>Create:</strong> pinch with both hands, stretch, then release both hands.</li>
+              <li><strong>Move:</strong> pinch near the middle of a string and move your hand.</li>
+              <li><strong>Resize:</strong> pinch an endpoint and move it.</li>
+              <li><strong>Play:</strong> move an open fingertip across a string.</li>
+              <li><strong>Delete:</strong> hold a fist over a string, or drag the whole string to Trash.</li>
+            </ul>
+            <button className="primary-button" onClick={dismissHelp}>Got it</button>
+          </section>
+        </div>
+      )}
+
+      {clearConfirmOpen && (
+        <div className="modal-backdrop" role="presentation">
+          <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="clear-title">
+            <p className="eyebrow">CLEAR STRINGS</p>
+            <h2 id="clear-title">Remove all {stringCount} strings?</h2>
+            <p>You can create new strings right away.</p>
+            <div className="dialog-actions">
+              <button className="secondary-button" onClick={() => setClearConfirmOpen(false)}>Cancel</button>
+              <button className="danger-button" onClick={clearAll}>Clear all</button>
+            </div>
+          </section>
+        </div>
+      )}
+    </main>
   );
 }

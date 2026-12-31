@@ -1,51 +1,56 @@
 # AirStrings
 
-Create music in the air with your hands. A web-based interactive musical app where you build your own virtual strings in space and play them through your webcam.
+AirStrings is a browser instrument you play with your hands. Create virtual strings in front of your webcam, strum them with your fingertips, and hear a small pentatonic scale through Tone.js.
 
-## Setup
+## Features
 
-1. **Install dependencies:**
-   ```bash
-   npm install
-   ```
+- Tracks up to two hands with MediaPipe and smooths landmark movement.
+- Creates, moves, resizes, and rotates strings with pinches.
+- Plays strings when an open fingertip crosses them.
+- Uses guitar-like plucks, a light shared reverb, and animated string vibration.
+- Deletes strings with a held fist, the trash area, or Clear all.
+- Includes first-visit gesture help and a debug panel toggled with **D**.
 
-2. **Download MediaPipe model:**
-   Create `public/models` directory and download the hand landmark model:
-   ```bash
-   mkdir -p public/models
-   curl -o public/models/hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
-   ```
+## Run locally
 
-3. **Run development server:**
-   ```bash
-   npm run dev
-   ```
+Requirements: Node.js 22.12 or newer, a webcam, and a current browser. Camera and audio access require HTTPS or `localhost`.
 
-4. **Open in browser:**
-   Navigate to the URL shown in the terminal (usually `http://localhost:5173`)
+```bash
+npm install
+npm run dev
+```
 
-## Requirements
+Open the local URL printed by Vite, usually `http://localhost:5173`. Click **Start playing** and allow camera and audio access. The model file is included at the project root; the setup script copies it and the installed MediaPipe WASM files into `public/` before the dev server and production build start.
 
-- Node.js 22.12 or newer
-- A webcam
-- Modern browser with WebRTC support (Chrome, Firefox, Edge)
-- HTTPS or localhost (required for camera access)
+## Gestures
 
-## Tech Stack
+- **Create a string:** pinch with both hands, stretch to set its length, and release both pinches.
+- **Move a string:** pinch near its middle and move your hand.
+- **Resize or rotate:** pinch an endpoint and move it.
+- **Play:** sweep an open fingertip across a string.
+- **Delete:** hold a fist over a string, or move the whole string into the bottom-center trash area and release.
+- **Clear all:** use the button in the top bar and confirm.
 
-- React + Vite
-- Tailwind CSS v4
-- MediaPipe Hand Landmarker
-- Tone.js
-- Vitest for testing
+Strings map by length to ten notes in a two-octave pentatonic scale, from short A4 to long C3. The app supports up to 24 strings.
 
-## Development
+## Development checks
 
-- Run tests: `npm run test`
-- Watch mode: `npm run test:watch`
-- Build: `npm run build`
-- Preview build: `npm run preview`
+```bash
+npm run test
+npm run lint
+npm run build
+npm run preview
+```
 
-## Current Status
+Press **D** while the app is running to show FPS, active hand IDs, average detection time, and average render time.
 
-✅ Step 1: Project setup and camera feed
+## Deploy
+
+Run `npm run build` and publish the contents of `dist/` on a static HTTPS host. The build includes the MediaPipe model under `models/` and its WASM runtime under `wasm/`. Confirm those files load from the deployed host and test camera permission there; browsers block camera access on insecure non-localhost pages.
+
+## Known limitations
+
+- Hand tracking works best with hands clearly visible and steady lighting.
+- The CPU fallback can run more slowly than the GPU delegate.
+- The current scale and gesture thresholds are starting values and may need adjustment for a particular camera and setup.
+- Webcam behavior still needs a manual check in the target browsers and lighting conditions.
